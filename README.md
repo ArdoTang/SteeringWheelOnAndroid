@@ -3,6 +3,12 @@
 一款專為《SnowRunner》（雪地奔馳）打造的原生 Android 虛擬方向盤與越野全功能中控台 App。
 透過 Android 原生 **Bluetooth HID Device Profile**，將手機直接模擬為 **「標準遊戲手把 ＋ 鍵盤 ＋ 滑鼠」三合一複合裝置**，**Windows 端免安裝任何驅動程式或接收端軟體**，藍牙配對後即可從開車、轉視角、選絞盤錨點到車庫改裝全程獨立掌控。
 
+## 專案狀態
+- ✅ 可建置版本已完成：`.\gradlew.bat assembleDebug` 與 `testDebugUnitTest`（7 項 HID 描述表單元測試）皆通過，產出 `app/build/outputs/apk/debug/app-debug.apk`。
+- ✅ Galaxy S24（SM-S9210，Android 17 / API 37）實機安裝啟動正常，無崩潰；方向盤感測器、油門／煞車滑條、定速鎖定、按鍵與視角觸控區皆可操作。
+- ✅ Windows 端藍牙 HID 已實測：Windows 辨識為 Gamepad＋Keyboard＋Mouse 三合一複合裝置（三個子集合狀態皆正常）；已驗證滑鼠移動、鍵盤按鍵（`地圖` → M 鍵）、手把油門／煞車軸值（含踩煞車自動解除定速）封包正常送達。
+- ⚠️ 尚未涵蓋：實際傾斜轉向手感與校準、線性馬達震動、以及《SnowRunner》遊戲內完整操作仍需實機搭配遊戲驗證。
+
 ---
 
 ## 介面設計預覽（Samsung Galaxy S24 橫向版面）
