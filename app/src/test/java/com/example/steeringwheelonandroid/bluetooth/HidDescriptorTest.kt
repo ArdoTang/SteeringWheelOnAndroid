@@ -8,41 +8,74 @@ import org.junit.Test
 class HidDescriptorTest {
 
     @Test
-    fun reportSizes_matchReadme() {
-        assertEquals(4, HidDescriptor.GAMEPAD_REPORT_SIZE)
-        assertEquals(8, HidDescriptor.KEYBOARD_REPORT_SIZE)
-        assertEquals(3, HidDescriptor.MOUSE_REPORT_SIZE)
+    fun reportSize_matchesPureGamepadSpec() {
+        assertEquals(7, HidDescriptor.GAMEPAD_REPORT_SIZE)
+        assertEquals(0x01, HidDescriptor.REPORT_ID_GAMEPAD)
+        assertEquals(0x08, HidDescriptor.DEVICE_SUBCLASS)
 
-        assertArrayEquals(byteArrayOf(0, -127, 127, 0), HidDescriptor.gamepadReport(0, -127, 127))
-        assertEquals(8, HidDescriptor.keyboardReport().size)
-        assertEquals(3, HidDescriptor.mouseReport(0, 0).size)
+        // Neutral center state: all axes 0, pedals -127, buttons 0, hat center (8 -> high nibble 0x80)
+        val neutral = HidDescriptor.gamepadReport(
+            steering = 0,
+            rightX = 0,
+            rightY = 0,
+            brake = -127,
+            throttle = -127,
+            buttons = 0,
+            hat = HidDescriptor.HAT_CENTER,
+        )
+        assertArrayEquals(
+            byteArrayOf(0, 0, 0, -127, -127, 0x00, 0x80.toByte()),
+            neutral,
+        )
     }
 
     @Test
-    fun gamepadReport_clampsAxesAndEncodesButtons() {
-        val report = HidDescriptor.gamepadReport(200, -200, 10, 0x1FF)
+    fun gamepadReport_clampsAxesAndPacksButtonsAndHat() {
+        // Clamp out-of-range axes to [-127, 127], set all 12 buttons (0xFFF), and Hat Left (6 -> 0x60)
+        val report = HidDescriptor.gamepadReport(
+            steering = 200,
+            rightX = -200,
+            rightY = 50,
+            brake = 150,
+            throttle = -150,
+            buttons = 0x1FFF,
+            hat = HidDescriptor.HAT_LEFT,
+        )
         assertEquals(127, report[0].toInt())
         assertEquals(-127, report[1].toInt())
-        assertEquals(10, report[2].toInt())
-        assertEquals(0xFF.toByte(), report[3])
+        assertEquals(50, report[2].toInt())
+        assertEquals(127, report[3].toInt())
+        assertEquals(-127, report[4].toInt())
+        assertEquals(0xFF.toByte(), report[5])
+        // Low nibble = buttons 9..12 (0x0F), High nibble = HAT_LEFT (6 << 4 = 0x60) -> 0x6F
+        assertEquals(0x6F.toByte(), report[6])
     }
 
     @Test
-    fun keyboardReport_hasModifiersReservedAndSixKeys() {
-        val keys = intArrayOf(0x10, 0x29, 0x28, 0x06, 0x08, 0x09, 0x0C)
-        val report = HidDescriptor.keyboardReport(keys, HidDescriptor.MODIFIER_LEFT_SHIFT)
-        assertEquals(HidDescriptor.MODIFIER_LEFT_SHIFT, report[0].toInt())
-        assertEquals(0, report[1].toInt())
-        val encoded = report.copyOfRange(2, 8).map { it.toInt() and 0xFF }
-        assertEquals(listOf(0x10, 0x29, 0x28, 0x06, 0x08, 0x09), encoded)
-    }
+    fun buttonBitmasks_matchExpectedBitPositions() {
+        assertEquals(0x001, HidDescriptor.GP_BTN_A)
+        assertEquals(0x002, HidDescriptor.GP_BTN_B)
+        assertEquals(0x004, HidDescriptor.GP_BTN_X)
+        assertEquals(0x008, HidDescriptor.GP_BTN_Y)
+        assertEquals(0x010, HidDescriptor.GP_BTN_LB)
+        assertEquals(0x020, HidDescriptor.GP_BTN_RB)
+        assertEquals(0x040, HidDescriptor.GP_BTN_BACK)
+        assertEquals(0x080, HidDescriptor.GP_BTN_START)
+        assertEquals(0x100, HidDescriptor.GP_BTN_L3)
+        assertEquals(0x200, HidDescriptor.GP_BTN_R3)
 
-    @Test
-    fun mouseReport_encodesButtonsAndRelativeDeltas() {
-        val report = HidDescriptor.mouseReport(12, -34, 1)
-        assertEquals(1, report[0].toInt())
-        assertEquals(12, report[1].toInt())
-        assertEquals(-34, report[2].toInt())
+        val r3Report = HidDescriptor.gamepadReport(
+            steering = 0,
+            rightX = 0,
+            rightY = 0,
+            brake = -127,
+            throttle = -127,
+            buttons = HidDescriptor.GP_BTN_R3,
+            hat = HidDescriptor.HAT_CENTER,
+        )
+        assertEquals(0x00.toByte(), r3Report[5])
+        // GP_BTN_R3 (0x200 >> 8 = 0x02) | HAT_CENTER (8 << 4 = 0x80) = 0x82
+        assertEquals(0x82.toByte(), r3Report[6])
     }
 
     @Test
@@ -55,7 +88,16 @@ class HidDescriptorTest {
     }
 
     @Test
-    fun reportDescriptor_declaresThreeReportIdsAndBalancedCollections() {
+    fun stickToAxis_mapsMinusOneToPlusOne() {
+        assertEquals(-127, HidDescriptor.stickToAxis(-1f))
+        assertEquals(0, HidDescriptor.stickToAxis(0f))
+        assertEquals(127, HidDescriptor.stickToAxis(1f))
+        assertEquals(127, HidDescriptor.stickToAxis(1.5f))
+        assertEquals(-127, HidDescriptor.stickToAxis(-1.5f))
+    }
+
+    @Test
+    fun reportDescriptor_declaresSingleGamepadCollectionAndBalancedTags() {
         val descriptor = HidDescriptor.REPORT_DESCRIPTOR
         val reportIds = mutableListOf<Int>()
         var collectionsOpened = 0
@@ -73,36 +115,9 @@ class HidDescriptorTest {
             i += 1 + dataBytes
         }
         assertEquals(descriptor.size, i)
-        assertEquals(
-            listOf(HidDescriptor.REPORT_ID_GAMEPAD, HidDescriptor.REPORT_ID_KEYBOARD, HidDescriptor.REPORT_ID_MOUSE),
-            reportIds,
-        )
+        assertEquals(listOf(HidDescriptor.REPORT_ID_GAMEPAD), reportIds)
         assertEquals(collectionsOpened, collectionsClosed)
-        // Gamepad app, Keyboard app, Mouse app + Mouse physical pointer collection.
-        assertEquals(4, collectionsOpened)
+        assertEquals(1, collectionsOpened)
         assertTrue(descriptor.size < 2048)
-    }
-
-    @Test
-    fun keycodes_matchReadmeTable() {
-        assertEquals(0x10, HidDescriptor.KEY_M)
-        assertEquals(0x29, HidDescriptor.KEY_ESC)
-        assertEquals(0x52, HidDescriptor.KEY_UP)
-        assertEquals(0x51, HidDescriptor.KEY_DOWN)
-        assertEquals(0x50, HidDescriptor.KEY_LEFT)
-        assertEquals(0x4F, HidDescriptor.KEY_RIGHT)
-        assertEquals(0x28, HidDescriptor.KEY_ENTER)
-        assertEquals(0x0F, HidDescriptor.KEY_L)
-        assertEquals(0x0C, HidDescriptor.KEY_I)
-        assertEquals(0x06, HidDescriptor.KEY_C)
-        assertEquals(0x08, HidDescriptor.KEY_E)
-        assertEquals(0x14, HidDescriptor.KEY_Q)
-        assertEquals(0x09, HidDescriptor.KEY_F)
-        assertEquals(0x2C, HidDescriptor.KEY_SPACE)
-        assertEquals(0x1E, HidDescriptor.KEY_1)
-        assertEquals(0x1F, HidDescriptor.KEY_2)
-        assertEquals(0x20, HidDescriptor.KEY_3)
-        assertEquals(0x21, HidDescriptor.KEY_4)
-        assertEquals(0x19, HidDescriptor.KEY_V)
     }
 }

@@ -155,13 +155,13 @@ class SteeringSensorManager(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_DEADZONE_DEGREES = 3f
-        const val DEFAULT_MAX_ANGLE_DEGREES = 40f
-
-        private const val SMOOTHING_FACTOR = 0.22f
-        private const val CURVE_EXPONENT = 1.6f
+        const val DEFAULT_DEADZONE_DEGREES = 1.5f    // 原本 3f，縮小為 1.5 度（由遊戲死區負責防抖即可）
+        const val DEFAULT_MAX_ANGLE_DEGREES = 28f    // 原本 40f，改為 28 度滿舵，手感更跟手
+        private const val SMOOTHING_FACTOR = 0.28f   // 原本 0.22f，略微加快轉向反應速度
+        private const val CURVE_EXPONENT = 1.0f      // 原本 1.6f，改為 1.0f 線性輸出，避免小角度訊號被吃掉
         private const val OVERRANGE_DEGREES = 5f
         private const val UI_PUBLISH_INTERVAL_NANOS = 16_000_000L
+
 
         /**
          * Z-axis rotation angle (degrees) of `reference^T * current`.

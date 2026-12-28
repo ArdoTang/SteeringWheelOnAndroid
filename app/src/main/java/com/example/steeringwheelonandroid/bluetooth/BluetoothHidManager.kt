@@ -11,6 +11,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -66,11 +67,13 @@ data class HidUiState(
  * All public input methods are safe to call from the UI thread at any time; they only update
  * local state and are no-ops for the radio while no host is connected.
  */
-class BluetoothHidManager(context: Context) {
+class BluetoothHidManager private constructor(context: Context) {
 
     private val appContext: Context = context.applicationContext
     private val bluetoothManager: BluetoothManager? =
         appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    private val prefs: SharedPreferences =
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(HidUiState())
     val uiState: StateFlow<HidUiState> = _uiState.asStateFlow()
@@ -78,6 +81,7 @@ class BluetoothHidManager(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var sendJob: Job? = null
     private var retryJob: Job? = null
+    private var reconnectJob: Job? = null
 
     /** Guards every field below. */
     private val lock = Any()
@@ -90,15 +94,14 @@ class BluetoothHidManager(context: Context) {
     private var connectingDevice: BluetoothDevice? = null
 
     // Input state (guarded by lock)
+    // Input state (guarded by lock)
     private var steeringAxis = 0
+    private var rightStickX = 0
+    private var rightStickY = 0
     private var brakeAxis = -127
     private var throttleAxis = -127
     private var gamepadButtons = 0
-    private val heldKeys = LinkedHashSet<Int>()
-    private var keyboardDirty = false
-    private var mouseAccumX = 0f
-    private var mouseAccumY = 0f
-
+    private var gamepadHat = HidDescriptor.HAT_CENTER
     private var started = false
     private var receiverRegistered = false
 
@@ -126,6 +129,8 @@ class BluetoothHidManager(context: Context) {
         started = false
         retryJob?.cancel()
         retryJob = null
+        reconnectJob?.cancel()
+        reconnectJob = null
         sendJob?.cancel()
         sendJob = null
         if (receiverRegistered) {
@@ -158,10 +163,6 @@ class BluetoothHidManager(context: Context) {
             registerFailed = false
             connectedDevice = null
             connectingDevice = null
-            heldKeys.clear()
-            keyboardDirty = true
-            mouseAccumX = 0f
-            mouseAccumY = 0f
         }
         if (proxyToClose != null) {
             try {
@@ -194,8 +195,8 @@ class BluetoothHidManager(context: Context) {
                 registering = false
                 registerFailed = false
                 proxyAcquiring = false
-                keyboardDirty = true
             }
+            cancelReconnect()
             publishState()
             return
         }
@@ -226,6 +227,88 @@ class BluetoothHidManager(context: Context) {
         synchronized(lock) { registerFailed = false }
         val proxy = synchronized(lock) { hidDevice }
         if (proxy != null) registerAppIfPossible(proxy) else refresh()
+    }
+
+    /**
+     * Reconnects the last host that was connected to this HID device, if one was remembered and
+     * the profile is currently registered and idle. Safe to call repeatedly (e.g. from onResume);
+     * performs a small bounded number of attempts and never loops while the host is absent.
+     */
+    fun reconnectLastHostIfNeeded() {
+        if (!started) return
+        if (lastHostAddress() == null) return
+        synchronized(lock) {
+            if (!registered || hidDevice == null) return
+            if (connectedDevice != null || connectingDevice != null) return
+            if (reconnectJob?.isActive == true) return
+            reconnectJob = scope.launch {
+                for (delayMs in RECONNECT_DELAYS_MS) {
+                    delay(delayMs)
+                    if (!started) return@launch
+                    if (tryConnectLastHost()) return@launch
+                }
+            }
+        }
+    }
+
+    private fun cancelReconnect() {
+        synchronized(lock) {
+            reconnectJob?.cancel()
+            reconnectJob = null
+        }
+    }
+
+    /**
+     * One bounded reconnect attempt. Returns true when retrying further is pointless (request
+     * sent, already connected/connecting, or preconditions no longer hold), false when the
+     * connect() call was rejected and another delayed attempt may succeed.
+     */
+    private fun tryConnectLastHost(): Boolean {
+        if (!started || !hasPermissions()) return true
+        val adapter = adapterOrNull() ?: return true
+        val enabled = runCatching { adapter.isEnabled }.getOrDefault(false)
+        if (!enabled) return true
+        val address = lastHostAddress() ?: return true
+        val proxy: BluetoothHidDevice?
+        synchronized(lock) {
+            if (!registered || connectedDevice != null || connectingDevice != null) return true
+            proxy = hidDevice
+        }
+        val target = proxy ?: return true
+        val remote = try {
+            adapter.bondedDevices?.firstOrNull { it.address == address }
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        } ?: return true
+        return try {
+            // connect() returning true means the request was accepted; wait for the state callback.
+            target.connect(remote)
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        } catch (_: IllegalStateException) {
+            false
+        }
+    }
+
+    private fun lastHostAddress(): String? =
+        runCatching { prefs.getString(KEY_LAST_HOST_ADDRESS, null) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+
+    private fun persistLastHost(device: BluetoothDevice) {
+        runCatching {
+            val address = device.address
+            if (address.isNullOrBlank()) return
+            val name = runCatching { device.name }.getOrNull()
+            prefs.edit().apply {
+                putString(KEY_LAST_HOST_ADDRESS, address)
+                if (!name.isNullOrBlank()) putString(KEY_LAST_HOST_NAME, name)
+            }.apply()
+        }
     }
 
     // ---------------------------------------------------------------------------------------
@@ -259,8 +342,17 @@ class BluetoothHidManager(context: Context) {
     // ---------------------------------------------------------------------------------------
 
     /** Steering in -1..1 (negative = left, positive = right). */
+    /** Steering in -1..1 (negative = left, positive = right). */
     fun setSteering(value: Float) {
-        synchronized(lock) { steeringAxis = HidDescriptor.steeringToAxis(value) }
+        synchronized(lock) { steeringAxis = HidDescriptor.stickToAxis(value) }
+    }
+
+    /** Right analog stick in -1..1 (used for camera & gear shifting). */
+    fun setRightStick(x: Float, y: Float) {
+        synchronized(lock) {
+            rightStickX = HidDescriptor.stickToAxis(x)
+            rightStickY = HidDescriptor.stickToAxis(y)
+        }
     }
 
     /** Brake position 0..100 %. */
@@ -273,69 +365,39 @@ class BluetoothHidManager(context: Context) {
         synchronized(lock) { throttleAxis = HidDescriptor.percentToAxis(percent) }
     }
 
-    /** Reserved 8-bit gamepad button bitmask (report 0x01 byte 3). */
-    fun setGamepadButtons(mask: Int) {
-        synchronized(lock) { gamepadButtons = mask and 0xFF }
+    /** Presses a gamepad button bitmask (Button 1..12). */
+    fun gamepadButtonDown(mask: Int) {
+        synchronized(lock) { gamepadButtons = gamepadButtons or (mask and 0xFFF) }
     }
 
-    /** Presses and holds a keyboard keycode (sent immediately). */
-    fun keyDown(keycode: Int) {
-        val code = keycode and 0xFF
-        if (code == 0) return
-        val changed = synchronized(lock) {
-            if (heldKeys.contains(code) || heldKeys.size >= HidDescriptor.KEYBOARD_MAX_KEYS) {
-                false
-            } else {
-                heldKeys.add(code)
-                keyboardDirty = true
-                true
-            }
-        }
-        if (changed) flushKeyboard()
+    /** Releases a gamepad button bitmask (Button 1..12). */
+    fun gamepadButtonUp(mask: Int) {
+        synchronized(lock) { gamepadButtons = gamepadButtons and (mask and 0xFFF).inv() }
     }
 
-    /** Releases a held keyboard keycode (sent immediately). */
-    fun keyUp(keycode: Int) {
-        val code = keycode and 0xFF
-        val changed = synchronized(lock) {
-            if (heldKeys.remove(code)) {
-                keyboardDirty = true
-                true
-            } else {
-                false
-            }
-        }
-        if (changed) flushKeyboard()
-    }
-
-    /** Presses a key briefly (down, hold, up) - used for momentary / double-tap actions. */
-    fun tapKey(keycode: Int, holdMillis: Long = 35L) {
-        keyDown(keycode)
+    /** Briefly taps a gamepad button (used for R3 double-tap camera toggle). */
+    fun tapGamepadButton(mask: Int, holdMillis: Long = 45L) {
+        gamepadButtonDown(mask)
         scope.launch {
             delay(holdMillis)
-            keyUp(keycode)
+            gamepadButtonUp(mask)
         }
     }
 
-    /** Accumulates a relative mouse movement in pixels from the camera touchpad. */
-    fun moveMouse(deltaX: Float, deltaY: Float) {
-        if (deltaX == 0f && deltaY == 0f) return
-        synchronized(lock) {
-            mouseAccumX = (mouseAccumX + deltaX * MOUSE_SENSITIVITY).coerceIn(-MAX_MOUSE_ACCUM, MAX_MOUSE_ACCUM)
-            mouseAccumY = (mouseAccumY + deltaY * MOUSE_SENSITIVITY).coerceIn(-MAX_MOUSE_ACCUM, MAX_MOUSE_ACCUM)
-        }
+    /** Sets D-Pad Hat Switch direction (0..7, 8 = center). */
+    fun setGamepadHat(hat: Int) {
+        synchronized(lock) { gamepadHat = hat }
     }
 
-    /** Releases every held keyboard key (e.g. when the activity pauses). */
+    /** Resets all transient gamepad inputs when the activity pauses. */
     fun releaseAllKeys() {
-        val changed = synchronized(lock) {
-            if (heldKeys.isEmpty()) false else {
-                heldKeys.clear()
-                keyboardDirty = true
-                true
-            }
+        synchronized(lock) {
+            brakeAxis = HidDescriptor.percentToAxis(0f)
+            rightStickX = 0
+            rightStickY = 0
+            gamepadButtons = 0
+            gamepadHat = HidDescriptor.HAT_CENTER
         }
-        if (changed) flushKeyboard()
     }
 
     // ---------------------------------------------------------------------------------------
@@ -361,6 +423,7 @@ class BluetoothHidManager(context: Context) {
 
         override fun onServiceDisconnected(profile: Int) {
             if (profile != BluetoothProfile.HID_DEVICE) return
+            cancelReconnect()
             synchronized(lock) {
                 hidDevice = null
                 proxyAcquiring = false
@@ -368,10 +431,6 @@ class BluetoothHidManager(context: Context) {
                 registering = false
                 connectedDevice = null
                 connectingDevice = null
-                heldKeys.clear()
-                keyboardDirty = true
-                mouseAccumX = 0f
-                mouseAccumY = 0f
             }
             publishState()
             if (started) {
@@ -429,23 +488,29 @@ class BluetoothHidManager(context: Context) {
                     registerFailed = true
                     connectedDevice = null
                     connectingDevice = null
-                    heldKeys.clear()
-                    keyboardDirty = true
-                    mouseAccumX = 0f
-                    mouseAccumY = 0f
                 }
             }
             publishState()
+            if (registered) {
+                // Registration succeeded (fresh start or Bluetooth stack restart): bring the
+                // remembered host back instead of waiting for it to initiate the connection.
+                reconnectLastHostIfNeeded()
+            } else {
+                cancelReconnect()
+            }
         }
 
         override fun onConnectionStateChanged(device: BluetoothDevice?, state: Int) {
             if (!started) return
+            var newlyConnected: BluetoothDevice? = null
             synchronized(lock) {
                 when (state) {
                     BluetoothProfile.STATE_CONNECTED -> {
                         connectedDevice = device
                         connectingDevice = null
-                        keyboardDirty = true
+                        newlyConnected = device
+                        reconnectJob?.cancel()
+                        reconnectJob = null
                     }
                     BluetoothProfile.STATE_CONNECTING -> {
                         connectingDevice = device
@@ -456,13 +521,10 @@ class BluetoothHidManager(context: Context) {
                     BluetoothProfile.STATE_DISCONNECTED -> {
                         if (connectedDevice == device) connectedDevice = null
                         if (connectingDevice == device) connectingDevice = null
-                        heldKeys.clear()
-                        keyboardDirty = true
-                        mouseAccumX = 0f
-                        mouseAccumY = 0f
                     }
                 }
             }
+            newlyConnected?.let { persistLastHost(it) }
             publishState()
         }
 
@@ -471,8 +533,6 @@ class BluetoothHidManager(context: Context) {
             synchronized(lock) {
                 if (connectedDevice == device) connectedDevice = null
                 if (connectingDevice == device) connectingDevice = null
-                heldKeys.clear()
-                keyboardDirty = true
             }
             publishState()
         }
@@ -482,8 +542,6 @@ class BluetoothHidManager(context: Context) {
             val reportId = id.toInt() and 0xFF
             val payload = when (reportId) {
                 HidDescriptor.REPORT_ID_GAMEPAD -> ByteArray(HidDescriptor.GAMEPAD_REPORT_SIZE)
-                HidDescriptor.REPORT_ID_KEYBOARD -> ByteArray(HidDescriptor.KEYBOARD_REPORT_SIZE)
-                HidDescriptor.REPORT_ID_MOUSE -> ByteArray(HidDescriptor.MOUSE_REPORT_SIZE)
                 else -> ByteArray(bufSize.coerceIn(0, 64))
             }
             val proxy = synchronized(lock) { hidDevice } ?: return
@@ -526,40 +584,25 @@ class BluetoothHidManager(context: Context) {
         }
     }
 
-    private fun flushKeyboard() {
-        synchronized(lock) {
-            val device = connectedDevice ?: return
-            if (keyboardDirty) {
-                keyboardDirty = false
-                sendLocked(device, HidDescriptor.REPORT_ID_KEYBOARD, HidDescriptor.keyboardReport(heldKeys.toIntArray()))
-            }
-        }
-    }
-
     private fun sendPeriodicReports() {
         synchronized(lock) {
             val device = connectedDevice ?: return
-            // Keyboard (only when the held-key set changed).
-            if (keyboardDirty) {
-                keyboardDirty = false
-                sendLocked(device, HidDescriptor.REPORT_ID_KEYBOARD, HidDescriptor.keyboardReport(heldKeys.toIntArray()))
-            }
-            // Mouse relative deltas (split into at most 127 per report).
-            val dx = mouseAccumX.roundToInt().coerceIn(-127, 127)
-            val dy = mouseAccumY.roundToInt().coerceIn(-127, 127)
-            if (dx != 0 || dy != 0) {
-                mouseAccumX -= dx
-                mouseAccumY -= dy
-                sendLocked(device, HidDescriptor.REPORT_ID_MOUSE, HidDescriptor.mouseReport(dx, dy))
-            }
-            // Gamepad state every frame.
             sendLocked(
                 device,
                 HidDescriptor.REPORT_ID_GAMEPAD,
-                HidDescriptor.gamepadReport(steeringAxis, brakeAxis, throttleAxis, gamepadButtons),
+                HidDescriptor.gamepadReport(
+                    steering = steeringAxis,
+                    rightX = rightStickX,
+                    rightY = rightStickY,
+                    brake = brakeAxis,
+                    throttle = throttleAxis,
+                    buttons = gamepadButtons,
+                    hat = gamepadHat,
+                ),
             )
         }
     }
+
 
     private fun sendLocked(device: BluetoothDevice, reportId: Int, data: ByteArray) {
         val proxy = hidDevice ?: return
@@ -589,11 +632,8 @@ class BluetoothHidManager(context: Context) {
                         registering = false
                         registerFailed = false
                         proxyAcquiring = false
-                        heldKeys.clear()
-                        keyboardDirty = true
-                        mouseAccumX = 0f
-                        mouseAccumY = 0f
                     }
+                    cancelReconnect()
                     publishState()
                 }
                 BluetoothAdapter.STATE_TURNING_ON -> publishState()
@@ -671,11 +711,27 @@ class BluetoothHidManager(context: Context) {
         const val DISCOVERABLE_DURATION_SECONDS = 120
 
         private const val DEVICE_NAME = "SnowRunner BT-Wheel"
-        private const val DEVICE_DESCRIPTION = "Gamepad + Keyboard + Mouse composite HID"
+        private const val DEVICE_DESCRIPTION = "Pure Gamepad HID Controller"
         private const val DEVICE_PROVIDER = "SteeringWheelOnAndroid"
 
         private const val FRAME_INTERVAL_MS = 16L
         private const val MOUSE_SENSITIVITY = 0.35f
         private const val MAX_MOUSE_ACCUM = 508f
+
+        private const val PREFS_NAME = "hid_prefs"
+        private const val KEY_LAST_HOST_ADDRESS = "last_host_address"
+        private const val KEY_LAST_HOST_NAME = "last_host_name"
+
+        /** Bounded reconnect schedule: first 600 ms after registration, then two retries. */
+        private val RECONNECT_DELAYS_MS = longArrayOf(600L, 2500L, 4000L)
+
+        @Volatile
+        private var instance: BluetoothHidManager? = null
+
+        fun getInstance(context: Context): BluetoothHidManager {
+            return instance ?: synchronized(this) {
+                instance ?: BluetoothHidManager(context.applicationContext).also { instance = it }
+            }
+        }
     }
 }

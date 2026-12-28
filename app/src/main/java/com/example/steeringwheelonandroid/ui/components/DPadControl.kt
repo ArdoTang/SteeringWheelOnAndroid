@@ -13,13 +13,11 @@ import com.example.steeringwheelonandroid.bluetooth.HidDescriptor
 import com.example.steeringwheelonandroid.ui.theme.TextPrimary
 
 /**
- * Xbox-layout D-pad (▲ ▼ ◄ ►) with a centre OK button (Enter). Each key is an independent
- * [HidKeyButton] so diagonal combinations work with multitouch.
+ * Pure Gamepad D-pad (Hat Switch ▲ ▼ ◄ ►) without centre A button.
  */
 @Composable
 fun DPadControl(
-    onKeyDown: (Int) -> Unit,
-    onKeyUp: (Int) -> Unit,
+    onHatChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier = modifier) {
@@ -28,12 +26,11 @@ fun DPadControl(
         val cellH = ((maxHeight - gap * 2) / 3).coerceAtLeast(1.dp)
         val arrowShape = RoundedCornerShape(16.dp)
         val arrowStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 21.sp)
-        val okStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp)
 
         HidKeyButton(
             label = "▲",
-            onPress = { onKeyDown(HidDescriptor.KEY_UP) },
-            onRelease = { onKeyUp(HidDescriptor.KEY_UP) },
+            onPress = { onHatChange(HidDescriptor.HAT_UP) },
+            onRelease = { onHatChange(HidDescriptor.HAT_CENTER) },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .size(cellW, cellH),
@@ -43,8 +40,8 @@ fun DPadControl(
         )
         HidKeyButton(
             label = "▼",
-            onPress = { onKeyDown(HidDescriptor.KEY_DOWN) },
-            onRelease = { onKeyUp(HidDescriptor.KEY_DOWN) },
+            onPress = { onHatChange(HidDescriptor.HAT_DOWN) },
+            onRelease = { onHatChange(HidDescriptor.HAT_CENTER) },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .size(cellW, cellH),
@@ -54,8 +51,8 @@ fun DPadControl(
         )
         HidKeyButton(
             label = "◄",
-            onPress = { onKeyDown(HidDescriptor.KEY_LEFT) },
-            onRelease = { onKeyUp(HidDescriptor.KEY_LEFT) },
+            onPress = { onHatChange(HidDescriptor.HAT_LEFT) },
+            onRelease = { onHatChange(HidDescriptor.HAT_CENTER) },
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .size(cellW, cellH),
@@ -65,25 +62,14 @@ fun DPadControl(
         )
         HidKeyButton(
             label = "►",
-            onPress = { onKeyDown(HidDescriptor.KEY_RIGHT) },
-            onRelease = { onKeyUp(HidDescriptor.KEY_RIGHT) },
+            onPress = { onHatChange(HidDescriptor.HAT_RIGHT) },
+            onRelease = { onHatChange(HidDescriptor.HAT_CENTER) },
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .size(cellW, cellH),
             shape = arrowShape,
             textStyle = arrowStyle,
             textColor = TextPrimary,
-        )
-        HidKeyButton(
-            label = "OK",
-            onPress = { onKeyDown(HidDescriptor.KEY_ENTER) },
-            onRelease = { onKeyUp(HidDescriptor.KEY_ENTER) },
-            modifier = Modifier
-                .align(Alignment.Center)
-                .size(cellW, cellH),
-            shape = arrowShape,
-            textStyle = okStyle,
-            borderWidth = 2,
         )
     }
 }

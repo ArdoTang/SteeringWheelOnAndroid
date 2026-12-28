@@ -27,7 +27,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -43,7 +42,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,24 +63,21 @@ import com.example.steeringwheelonandroid.ui.theme.StatusConnected
 import com.example.steeringwheelonandroid.ui.theme.StatusError
 import com.example.steeringwheelonandroid.ui.theme.StatusReady
 import com.example.steeringwheelonandroid.ui.theme.StatusWarning
-import com.example.steeringwheelonandroid.ui.theme.SteeringWheelOnAndroidTheme
 import com.example.steeringwheelonandroid.ui.theme.TextMuted
-import com.example.steeringwheelonandroid.ui.theme.TextPrimary
 import com.example.steeringwheelonandroid.ui.theme.TextSecondary
 import com.example.steeringwheelonandroid.ui.theme.ThrottleGreen
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Landscape cockpit for the SnowRunner BT-Wheel.
+ * Pure Gamepad Landscape Cockpit for SnowRunner.
  *
  * Layout (left -> right):
- *  1. Brake / reverse vertical slider (74 dp) - pressing it releases the throttle cruise lock.
- *  2. D-pad + OK panel with 大燈 (L) and 引擎 (I) toggles below.
- *  3. Camera touchpad (~240 x 280 dp): drag = relative mouse, double-tap = C.
- *  4. 2x2 off-road buttons (AWD/DIFF/快速絞盤/手煞車) + gears L/A/R/H + V 功能.
- *  5. Throttle vertical slider (74 dp) with spring-back or cruise-hold modes.
- * Above everything: status capsule, steering gauge, 校準, 定速, 地圖 (M), 選單 (Esc).
+ *  1. Far left: Brake / LT pedal (74 dp)
+ *  2. Left-centre: Top row [LB 離合器 | LSB] + Bottom D-pad (▲ ▼ ◄ ►)
+ *  3. Centre: Virtual Right Analog Stick touchpad (RS / R3)
+ *  4. Right-centre: Top row [RSB | RB 手煞車] + Bottom Xbox diamond [Y / X B / A]
+ *  5. Far right: Throttle / RT pedal (74 dp)
  */
 @Composable
 fun CockpitScreen(
@@ -92,24 +87,17 @@ fun CockpitScreen(
     onCalibrate: () -> Unit,
     onBrakeChange: (Float) -> Unit,
     onThrottleChange: (Float) -> Unit,
-    onMouseMove: (Float, Float) -> Unit,
-    onKeyDown: (Int) -> Unit,
-    onKeyUp: (Int) -> Unit,
+    onRightStickMove: (Float, Float) -> Unit,
+    onGamepadButtonDown: (Int) -> Unit,
+    onGamepadButtonUp: (Int) -> Unit,
+    onGamepadHatChange: (Int) -> Unit,
     onDoubleTapView: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // --- Local cockpit state -------------------------------------------------------------
     var brakePercent by remember { mutableFloatStateOf(0f) }
     var throttlePercent by remember { mutableFloatStateOf(0f) }
     var throttleDragging by remember { mutableStateOf(false) }
     var cruiseHold by remember { mutableStateOf(false) }
-
-    var headlightsOn by remember { mutableStateOf(false) }
-    var engineOn by remember { mutableStateOf(false) }
-    var awdOn by remember { mutableStateOf(false) }
-    var diffOn by remember { mutableStateOf(false) }
-    var handbrakeOn by remember { mutableStateOf(false) }
-    var selectedGear by remember { mutableIntStateOf(1) } // 0=L, 1=A, 2=R, 3=H
 
     fun releaseCruiseIfNeeded() {
         if (cruiseHold) cruiseHold = false
@@ -176,16 +164,16 @@ fun CockpitScreen(
                     )
                     HidKeyButton(
                         label = "地圖",
-                        onPress = { onKeyDown(HidDescriptor.KEY_M) },
-                        onRelease = { onKeyUp(HidDescriptor.KEY_M) },
+                        onPress = { onGamepadButtonDown(HidDescriptor.GP_BTN_BACK) },
+                        onRelease = { onGamepadButtonUp(HidDescriptor.GP_BTN_BACK) },
                         modifier = Modifier.width(56.dp).fillMaxHeight(),
                         shape = topShape,
                         textStyle = topTextStyle,
                     )
                     HidKeyButton(
                         label = "選單",
-                        onPress = { onKeyDown(HidDescriptor.KEY_ESC) },
-                        onRelease = { onKeyUp(HidDescriptor.KEY_ESC) },
+                        onPress = { onGamepadButtonDown(HidDescriptor.GP_BTN_START) },
+                        onRelease = { onGamepadButtonUp(HidDescriptor.GP_BTN_START) },
                         modifier = Modifier.width(56.dp).fillMaxHeight(),
                         shape = topShape,
                         textStyle = topTextStyle,
@@ -201,68 +189,63 @@ fun CockpitScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // -------- 1. Far left: brake / reverse pedal (74 dp) --------
+                // -------- 1. Far left: Brake / LT pedal (74 dp) --------
                 VerticalPedalSlider(
                     value = brakePercent,
                     onValueChange = { percent ->
                         brakePercent = percent
                         onBrakeChange(percent)
-                        // Any brake input automatically releases the throttle cruise lock.
                         if (percent > 0f) releaseCruiseIfNeeded()
                     },
-                    label = "煞車",
+                    label = "煞車 LT",
                     accent = BrakeRed,
+                    onDragEnd = {
+                        if (brakePercent != 0f) {
+                            brakePercent = 0f
+                            onBrakeChange(0f)
+                        }
+                    },
                     modifier = Modifier.width(74.dp).fillMaxHeight(),
                 )
 
-                // -------- 2. Left-centre: D-pad + OK, 大燈 / 引擎 --------
+                // -------- 2. Left-centre: Top [LB 離合器 | LSB] + D-pad (no centre A) --------
                 Column(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val shoulderShape = RoundedCornerShape(12.dp)
+                        HidKeyButton(
+                            label = "LB 離合器",
+                            onPress = { onGamepadButtonDown(HidDescriptor.GP_BTN_LB) },
+                            onRelease = { onGamepadButtonUp(HidDescriptor.GP_BTN_LB) },
+                            modifier = Modifier.weight(1.4f).fillMaxHeight(),
+                            shape = shoulderShape,
+                            textStyle = MaterialTheme.typography.titleMedium,
+                        )
+                        HidKeyButton(
+                            label = "LSB",
+                            onPress = { onGamepadButtonDown(HidDescriptor.GP_BTN_L3) },
+                            onRelease = { onGamepadButtonUp(HidDescriptor.GP_BTN_L3) },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            shape = shoulderShape,
+                            textStyle = MaterialTheme.typography.labelLarge,
+                        )
+                    }
                     Panel(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         DPadControl(
-                            onKeyDown = onKeyDown,
-                            onKeyUp = onKeyUp,
+                            onHatChange = onGamepadHatChange,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        HidKeyButton(
-                            label = "大燈",
-                            onPress = {
-                                headlightsOn = !headlightsOn
-                                onKeyDown(HidDescriptor.KEY_L)
-                            },
-                            onRelease = { onKeyUp(HidDescriptor.KEY_L) },
-                            toggled = headlightsOn,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                            shape = RoundedCornerShape(12.dp),
-                            textStyle = MaterialTheme.typography.labelLarge,
-                            borderWidth = if (headlightsOn) 2 else 1,
-                        )
-                        HidKeyButton(
-                            label = "引擎",
-                            onPress = {
-                                engineOn = !engineOn
-                                onKeyDown(HidDescriptor.KEY_I)
-                            },
-                            onRelease = { onKeyUp(HidDescriptor.KEY_I) },
-                            toggled = engineOn,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                            shape = RoundedCornerShape(12.dp),
-                            textStyle = MaterialTheme.typography.labelLarge,
-                            borderWidth = if (engineOn) 2 else 1,
-                        )
-                    }
                 }
 
-                // -------- 3. Centre: independent camera touchpad (~240 x 280 dp) --------
+                // -------- 3. Centre: Virtual Right Analog Stick touchpad --------
                 BoxWithConstraints(
                     modifier = Modifier.fillMaxHeight().width(240.dp),
                     contentAlignment = Alignment.Center,
@@ -271,162 +254,114 @@ fun CockpitScreen(
                     val padHeight = if (boundedHeight < 280.dp) boundedHeight else 280.dp
                     val padWidth = if (boundedHeight < 280.dp) 240.dp * (boundedHeight / 280.dp) else 240.dp
                     CameraTouchpad(
-                        onMouseMove = onMouseMove,
+                        onRightStickMove = onRightStickMove,
                         onDoubleTap = onDoubleTapView,
                         modifier = Modifier.size(padWidth, padHeight),
                     )
                 }
 
-                // -------- 4. Right-centre: off-road core + one-tap gears --------
+                // -------- 4. Right-centre: Top [RSB | RB 手煞車] + Xbox Diamond Y/X/B/A --------
                 Column(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            HidKeyButton(
-                                label = "AWD",
-                                onPress = {
-                                    awdOn = !awdOn
-                                    onKeyDown(HidDescriptor.KEY_E)
-                                },
-                                onRelease = { onKeyUp(HidDescriptor.KEY_E) },
-                                toggled = awdOn,
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                                shape = RoundedCornerShape(14.dp),
-                                textStyle = MaterialTheme.typography.titleMedium,
-                                borderWidth = if (awdOn) 2 else 1,
-                            )
-                            HidKeyButton(
-                                label = "DIFF",
-                                onPress = {
-                                    diffOn = !diffOn
-                                    onKeyDown(HidDescriptor.KEY_Q)
-                                },
-                                onRelease = { onKeyUp(HidDescriptor.KEY_Q) },
-                                toggled = diffOn,
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                                shape = RoundedCornerShape(14.dp),
-                                textStyle = MaterialTheme.typography.titleMedium,
-                                borderWidth = if (diffOn) 2 else 1,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            HidKeyButton(
-                                label = "快速絞盤",
-                                onPress = { onKeyDown(HidDescriptor.KEY_F) },
-                                onRelease = { onKeyUp(HidDescriptor.KEY_F) },
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                                shape = RoundedCornerShape(14.dp),
-                                textStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
-                            )
-                            HidKeyButton(
-                                label = "手煞車",
-                                onPress = {
-                                    handbrakeOn = !handbrakeOn
-                                    onKeyDown(HidDescriptor.KEY_SPACE)
-                                },
-                                onRelease = { onKeyUp(HidDescriptor.KEY_SPACE) },
-                                toggled = handbrakeOn,
-                                accent = BrakeRed,
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                                shape = RoundedCornerShape(14.dp),
-                                textStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
-                                borderWidth = if (handbrakeOn) 2 else 1,
-                            )
-                        }
+                        val shoulderShape = RoundedCornerShape(12.dp)
+                        HidKeyButton(
+                            label = "RSB",
+                            onPress = { onGamepadButtonDown(HidDescriptor.GP_BTN_R3) },
+                            onRelease = { onGamepadButtonUp(HidDescriptor.GP_BTN_R3) },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            shape = shoulderShape,
+                            textStyle = MaterialTheme.typography.labelLarge,
+                        )
+                        HidKeyButton(
+                            label = "RB 手煞車",
+                            onPress = { onGamepadButtonDown(HidDescriptor.GP_BTN_RB) },
+                            onRelease = { onGamepadButtonUp(HidDescriptor.GP_BTN_RB) },
+                            accent = BrakeRed,
+                            modifier = Modifier.weight(1.4f).fillMaxHeight(),
+                            shape = shoulderShape,
+                            textStyle = MaterialTheme.typography.titleMedium,
+                        )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        val gearShape = RoundedCornerShape(10.dp)
-                        HidKeyButton(
-                            label = "L",
-                            onPress = {
-                                selectedGear = 0
-                                onKeyDown(HidDescriptor.KEY_1)
-                            },
-                            onRelease = { onKeyUp(HidDescriptor.KEY_1) },
-                            toggled = selectedGear == 0,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                            shape = gearShape,
-                            textStyle = MaterialTheme.typography.titleMedium,
-                            borderWidth = if (selectedGear == 0) 2 else 1,
-                        )
-                        HidKeyButton(
-                            label = "A",
-                            onPress = {
-                                selectedGear = 1
-                                onKeyDown(HidDescriptor.KEY_2)
-                            },
-                            onRelease = { onKeyUp(HidDescriptor.KEY_2) },
-                            toggled = selectedGear == 1,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                            shape = gearShape,
-                            textStyle = MaterialTheme.typography.titleMedium,
-                            borderWidth = if (selectedGear == 1) 2 else 1,
-                        )
-                        HidKeyButton(
-                            label = "R",
-                            onPress = {
-                                selectedGear = 2
-                                onKeyDown(HidDescriptor.KEY_3)
-                            },
-                            onRelease = { onKeyUp(HidDescriptor.KEY_3) },
-                            toggled = selectedGear == 2,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                            shape = gearShape,
-                            textStyle = MaterialTheme.typography.titleMedium,
-                            borderWidth = if (selectedGear == 2) 2 else 1,
-                        )
-                        HidKeyButton(
-                            label = "H",
-                            onPress = {
-                                selectedGear = 3
-                                onKeyDown(HidDescriptor.KEY_4)
-                            },
-                            onRelease = { onKeyUp(HidDescriptor.KEY_4) },
-                            toggled = selectedGear == 3,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                            shape = gearShape,
-                            textStyle = MaterialTheme.typography.titleMedium,
-                            borderWidth = if (selectedGear == 3) 2 else 1,
-                        )
-                        HidKeyButton(
-                            label = "V 功能",
-                            onPress = { onKeyDown(HidDescriptor.KEY_V) },
-                            onRelease = { onKeyUp(HidDescriptor.KEY_V) },
-                            modifier = Modifier.weight(1.9f).fillMaxHeight(),
-                            shape = gearShape,
-                            textStyle = MaterialTheme.typography.labelMedium,
-                        )
+                    // Xbox controller diamond arrangement:
+                    //        [ Y ]
+                    //   [ X ]     [ B ]
+                    //        [ A ]
+                    Panel(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            val gap = 4.dp
+                            val cellW = ((maxWidth - gap * 2) / 3).coerceAtLeast(1.dp)
+                            val cellH = ((maxHeight - gap * 2) / 3).coerceAtLeast(1.dp)
+                            val faceShape = RoundedCornerShape(16.dp)
+                            val faceStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp)
+
+                            HidKeyButton(
+                                label = "Y",
+                                onPress = { onGamepadButtonDown(HidDescriptor.GP_BTN_Y) },
+                                onRelease = { onGamepadButtonUp(HidDescriptor.GP_BTN_Y) },
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .size(cellW, cellH),
+                                shape = faceShape,
+                                textStyle = faceStyle,
+                            )
+                            HidKeyButton(
+                                label = "X",
+                                onPress = { onGamepadButtonDown(HidDescriptor.GP_BTN_X) },
+                                onRelease = { onGamepadButtonUp(HidDescriptor.GP_BTN_X) },
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .size(cellW, cellH),
+                                shape = faceShape,
+                                textStyle = faceStyle,
+                            )
+                            HidKeyButton(
+                                label = "B",
+                                onPress = { onGamepadButtonDown(HidDescriptor.GP_BTN_B) },
+                                onRelease = { onGamepadButtonUp(HidDescriptor.GP_BTN_B) },
+                                accent = BrakeRed,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .size(cellW, cellH),
+                                shape = faceShape,
+                                textStyle = faceStyle,
+                            )
+                            HidKeyButton(
+                                label = "A",
+                                onPress = { onGamepadButtonDown(HidDescriptor.GP_BTN_A) },
+                                onRelease = { onGamepadButtonUp(HidDescriptor.GP_BTN_A) },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .size(cellW, cellH),
+                                shape = faceShape,
+                                textStyle = faceStyle,
+                            )
+                        }
                     }
                 }
 
-                // -------- 5. Far right: throttle pedal (74 dp) --------
+                // -------- 5. Far right: Throttle / RT pedal (74 dp) --------
                 VerticalPedalSlider(
                     value = throttlePercent,
                     onValueChange = { percent ->
                         throttlePercent = percent
                         onThrottleChange(percent)
                     },
-                    label = "油門",
+                    label = "油門 RT",
                     accent = ThrottleGreen,
                     onDragStart = { throttleDragging = true },
                     onDragEnd = {
                         throttleDragging = false
-                        // Spring back to zero unless Cruise Hold is engaged.
                         if (!cruiseHold) {
                             throttlePercent = 0f
                             onThrottleChange(0f)
@@ -599,14 +534,12 @@ private fun SteeringGauge(
 
             fun xOf(deg: Float): Float = left + ((deg + maxA) / (2f * maxA)).coerceIn(0f, 1f) * w
 
-            // Track
             drawRoundRect(
                 color = CockpitSurfaceElevated,
                 topLeft = Offset(left, cy - trackH / 2f),
                 size = Size(w, trackH),
                 cornerRadius = CornerRadius(trackH / 2f),
             )
-            // Deadzone band around the centre
             val dzL = xOf(-state.deadzoneDegrees)
             val dzR = xOf(state.deadzoneDegrees)
             drawRoundRect(
@@ -615,7 +548,6 @@ private fun SteeringGauge(
                 size = Size((dzR - dzL).coerceAtLeast(1f), trackH * 2.8f),
                 cornerRadius = CornerRadius(trackH),
             )
-            // Ticks every 5 degrees (longer every 10 degrees)
             val steps = (maxA / 5f).roundToInt().coerceAtLeast(2)
             for (i in -steps..steps) {
                 val deg = maxA * i / steps
@@ -629,7 +561,6 @@ private fun SteeringGauge(
                     strokeWidth = 1.dp.toPx(),
                 )
             }
-            // Deviation bar from centre to current angle
             val cx = xOf(0f)
             val ax = xOf(angle)
             if (abs(ax - cx) > 0.5f) {
@@ -641,7 +572,6 @@ private fun SteeringGauge(
                     cap = StrokeCap.Round,
                 )
             }
-            // Centre mark and needle
             drawLine(
                 color = AccentAmber,
                 start = Offset(cx, cy - 8.dp.toPx()),
@@ -662,32 +592,5 @@ private fun SteeringGauge(
                 center = Offset(ax, cy),
             )
         }
-    }
-}
-
-@Preview(name = "Cockpit 851x393", widthDp = 851, heightDp = 393, showBackground = true)
-@Composable
-private fun CockpitScreenPreview() {
-    SteeringWheelOnAndroidTheme {
-        CockpitScreen(
-            hidState = HidUiState(
-                status = HidStatus.READY,
-                bluetoothEnabled = true,
-                permissionsGranted = true,
-            ),
-            steeringState = SteeringState(
-                angleDegrees = 12f,
-                steering = 0.42f,
-                sensorAvailable = true,
-            ),
-            onStatusClick = {},
-            onCalibrate = {},
-            onBrakeChange = {},
-            onThrottleChange = {},
-            onMouseMove = { _, _ -> },
-            onKeyDown = {},
-            onKeyUp = {},
-            onDoubleTapView = {},
-        )
     }
 }

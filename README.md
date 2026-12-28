@@ -1,38 +1,48 @@
-# SnowRunner BT-Wheel (Android Bluetooth HID Steering Controller)
+# SnowRunner BT-Wheel (Android Pure Gamepad HID Controller)
 
-一款專為《SnowRunner》（雪地奔馳）打造的原生 Android 虛擬方向盤與越野全功能中控台 App。
-透過 Android 原生 **Bluetooth HID Device Profile**，將手機直接模擬為 **「標準遊戲手把 ＋ 鍵盤 ＋ 滑鼠」三合一複合裝置**，**Windows 端免安裝任何驅動程式或接收端軟體**，藍牙配對後即可從開車、轉視角、選絞盤錨點到車庫改裝全程獨立掌控。
+一款專為《SnowRunner》（雪地奔馳）打造的原生 Android 虛擬方向盤與 Xbox 風格無線遊戲手把 App。
+透過 Android 原生 **Bluetooth HID Device Profile**，將手機模擬為 **標準純遊戲手把（Pure Gamepad HID Device，Subclass `0x08`）**，**Windows 端免安裝任何驅動程式或接收端軟體**，藍牙配對後即可透過體感方向盤、線性油門／煞車滑條、右搖桿觸控區與 Xbox 配置按鍵完整操控車輛。
 
 ## 專案狀態
-- ✅ 可建置版本已完成：`.\gradlew.bat assembleDebug` 與 `testDebugUnitTest`（7 項 HID 描述表單元測試）皆通過，產出 `app/build/outputs/apk/debug/app-debug.apk`。
-- ✅ Galaxy S24（SM-S9210，Android 17 / API 37）實機安裝啟動正常，無崩潰；方向盤感測器、油門／煞車滑條、定速鎖定、按鍵與視角觸控區皆可操作。
-- ✅ Windows 端藍牙 HID 已實測：Windows 辨識為 Gamepad＋Keyboard＋Mouse 三合一複合裝置（三個子集合狀態皆正常）；已驗證滑鼠移動、鍵盤按鍵（`地圖` → M 鍵）、手把油門／煞車軸值（含踩煞車自動解除定速）封包正常送達。
-- ⚠️ 尚未涵蓋：實際傾斜轉向手感與校準、線性馬達震動、以及《SnowRunner》遊戲內完整操作仍需實機搭配遊戲驗證。
+- ✅ **純手把 HID 架構（Pure Gamepad）**：移除早期鍵盤／滑鼠複合集合，改為單一 `Report ID 0x01`（7 Bytes）標準遊戲控制器，包含 5 組類比軸（`X`, `Rx`, `Ry`, `Z`, `Rz`）、12 個獨立按鍵與 8 向 Hat Switch 十字鍵。
+- ✅ **背景工作階段與自動重連**：HID 工作階段由前景服務（`HidSessionService`）持有，切換或關閉 App 連線不中斷；重新開啟時會自動嘗試連回上次配對的主機。
+- ✅ **體感轉向參數調校**：預設死區 `±1.5°`、最大滿舵角度 `28°`、線性輸出曲線（`CURVE_EXPONENT = 1.0`），兼顧小角度微調與越野快速反打手感。
+- 💡 **《SnowRunner》相容性提示**：《SnowRunner》PC 版預設讀取 XInput 手把。藍牙配對完成後，建議在 **Steam → 設定 → 控制器** 開啟 **「啟用一般遊戲手把的 Steam 輸入」**，即可直接套用遊戲內建的 Xbox 控制器配置（`LB` 組合鍵、`RB + 右搖桿` H 型排檔、`RT/LT` 線性油門煞車）。
 
 ---
 
-## 介面設計預覽（Samsung Galaxy S24 橫向版面）
+## 介面設計與人体工學配置（Samsung Galaxy S24 橫向版面）
 
-![SnowRunner BT-Wheel UI Preview](docs/ui-preview.png)
-
-### 版面人體工學設計（針對 6.2 吋 19.5:9 比例優化）
-* **最左側（74dp）**：**煞車／倒車垂直滑動條**（0% ~ 100%），觸發時自動解除油門定速鎖定。
-* **中控左區（Xbox 肌肉記憶配置）**：配置實體感 **十字方向鍵（▲ / ▼ / ◄ / ►）＋ 中央 OK 鍵**，方便左手拇指在手動絞盤選錨點或車庫改裝時盲操作；下方配置 **大燈（L）** 與 **引擎（I）** 開關。
-* **中控中央（寬幅視角觸控區）**：獨立 `240dp × 280dp` 觸控板，單指滑動平滑轉動遊戲視角、雙擊切換車內／車外視角，徹底避免滑動時誤觸周邊按鍵。
-* **中控右區（駕駛與排檔核心）**：上方 2×2 大按鈕配置 **`AWD`、`DIFF`、`快速絞盤`、`手煞車`**；下方配置 **`L / A / R / H` 一鍵排檔** 與 **`V 功能選單`** 鍵。
-* **最右側（74dp）**：**油門垂直滑動條**（0% ~ 100%），支援「放開自動歸零」與「定速蠕行鎖定（Cruise Hold）」雙模式，並內建每 `10%` 刻度線性馬達微震動回饋。
+### 五區橫向駕駛艙佈局
+1. **最左側（`74dp`）— 煞車 / LT 垂直滑動條**：0% ~ 100% 線性輸出（對應 `Z` 軸），放開自動歸零，觸發時自動解除油門定速鎖定。
+2. **中控左區 — 肩鍵與十字方向鍵**：
+   - 上排配置 **`LB 離合器`**（功能組合鍵）與 **`LSB`**（左搖桿下壓 `L3`）。
+   - 下方配置 **十字方向鍵（`▲` / `▼` / `◄` / `►`）**，輸出標準 Hat Switch 訊號供選單導航與絞盤錨點切換。
+3. **中控中央（`240dp × 280dp`）— 虛擬右類比搖桿觸控區（`RS / R3`）**：
+   - 單指拖曳控制右搖桿 `Rx / Ry` 軸（放開自動回中），用於平滑轉動視角，或搭配按住 `RB 離合器` 進行 H 型排檔推拉。
+   - **雙擊觸控區** 觸發 `R3` 點擊，切換第一人稱駕駛艙／第三人稱車外視角。
+4. **中控右區 — 肩鍵與 Xbox 菱形四鍵**：
+   - 上排配置 **`RSB`**（右搖桿下壓 `R3`）與 **`RB 手煞車`**（排檔離合器／手煞車）。
+   - 下方配置標準 Xbox 菱形四鍵 **`Y`（上）、`X`（左）、`B`（右）、`A`（下）**。
+5. **最右側（`74dp`）— 油門 / RT 垂直滑動條**：0% ~ 100% 線性輸出（對應 `Rz` 軸），支援「放開自動歸零」與頂部 **`定速`（Cruise Hold）** 鎖定雙模式，並內建每 `10%` 刻度震動回饋。
 
 ---
 
-## 複合型 HID Report 設計規格
+## Pure Gamepad HID Report 設計規格
 
-本專案在單一藍牙連線中註冊三個 HID Report ID，讓 Windows 同時識別出遊戲控制器、鍵盤與滑鼠輸入：
+本專案註冊單一 Gamepad Application Collection（`Usage Page: Generic Desktop`, `Usage: Game Pad`），以 60 Hz 頻率發送 `7 Bytes` 封包：
 
-| Report ID | 裝置類型 | 封包長度 | 映射內容與用途 |
+| Byte 位置 | HID Usage / 欄位 | 數值範圍 | 對應控制器功能 |
 | :--- | :--- | :--- | :--- |
-| **`0x01`** | **Gamepad（遊戲手把）** | `4 Bytes` | • **Byte 0 (`X`)**：體感方向盤轉向 (`-127` ~ `127`)<br>• **Byte 1 (`Z`)**：煞車滑條 (`-127` = 0%, `127` = 100%)<br>• **Byte 2 (`Rz`)**：油門滑條 (`-127` = 0%, `127` = 100%)<br>• **Byte 3 (`Buttons`)**：8 個獨立手把位元按鍵（保留擴充） |
-| **`0x02`** | **Keyboard（標準鍵盤）** | `8 Bytes` | • **Byte 0**：Modifier Keys（Ctrl / Shift / Alt）<br>• **Byte 1**：Reserved (`0x00`)<br>• **Byte 2~7**：最多 6 鍵無衝突 HID Keycode 陣列 |
-| **`0x03`** | **Mouse（相對滑鼠）** | `3 Bytes` | • **Byte 0 (`Buttons`)**：滑鼠左／右／中鍵位元<br>• **Byte 1 (`X`)**：視角觸控區水平相對位移 (`-127` ~ `127`)<br>• **Byte 2 (`Y`)**：視角觸控區垂直相對位移 (`-127` ~ `127`) |
+| **Report ID** | `0x01` | 固定 `0x01` | Gamepad 報告識別碼（不含在 7-Byte Payload 內） |
+| **Byte 0** | `X`（Left Stick X） | `-127` ~ `127` | 體感方向盤左右轉向 |
+| **Byte 1** | `Rx`（Right Stick X） | `-127` ~ `127` | 右搖桿水平軸（轉視角／H 型排檔左右） |
+| **Byte 2** | `Ry`（Right Stick Y） | `-127` ~ `127` | 右搖桿垂直軸（俯仰視角／H 型排檔上下） |
+| **Byte 3** | `Z`（Left Trigger / LT） | `-127` ~ `127` | 煞車滑條（`-127` = 0%, `127` = 100%） |
+| **Byte 4** | `Rz`（Right Trigger / RT） | `-127` ~ `127` | 油門滑條（`-127` = 0%, `127` = 100%） |
+| **Byte 5** | `Button 1 ~ 8`（8 bits） | Bitmask `0x00` ~ `0xFF` | `Bit 0`: A, `Bit 1`: B, `Bit 2`: X, `Bit 3`: Y, `Bit 4`: LB, `Bit 5`: RB, `Bit 6`: Back/View, `Bit 7`: Start/Menu |
+| **Byte 6 (低 4 位)** | `Button 9 ~ 12`（4 bits） | `0x00` ~ `0x0F` | `Bit 0`: L3 (`LSB`), `Bit 1`: R3 (`RSB`), `Bit 2~3`: 保留擴充 |
+| **Byte 6 (高 4 位)** | `Hat Switch`（4 bits） | `0` ~ `8` | `0`: 上, `2`: 右, `4`: 下, `6`: 左, `8`: 回中（Null State） |
 
 ---
 
@@ -40,67 +50,59 @@
 
 ### 1. 頂部系統與狀態列
 
-| 控制項 | 發送訊號（HID Keycode） | 對應功能與《SnowRunner》動作 |
+| 控制項 | HID 輸出訊號 | 說明與《SnowRunner》對應功能 |
 | :--- | :--- | :--- |
-| **藍牙狀態膠囊** | 系統藍牙廣播 | 顯示連線狀態，未連線時點擊開啟 Discoverable 配對 |
-| **轉向角度儀表** | — | 即時顯示左右傾斜角度與死區範圍 |
-| **`校準`** | 本地邏輯歸零 | 將目前傾斜角度設為 `0°` 中心 |
-| **`定速`** | 本地狀態切換 | 開啟後放開油門滑條維持當前百分比輸出 |
-| **`地圖`** | 鍵盤 `M` (`0x10`) | 開啟／關閉區域地圖（對應 Xbox View 鍵） |
-| **`選單`** | 鍵盤 `Esc` (`0x29`) | 開啟主選單／選單返回上一頁（對應 Xbox Menu 鍵） |
+| **藍牙狀態膠囊** | 系統藍牙廣播 | 顯示連線狀態；未連線時點擊開啟 Discoverable 配對 |
+| **轉向角度儀表** | — | 即時顯示左右傾斜角度與死區範圍（`±1.5°`） |
+| **`校準`** | 本地感測器歸零 | 將目前手機握持角度設為 `0°` 中心 |
+| **`定速`** | 本地油門狀態鎖定 | 開啟後放開油門滑條維持當前百分比；踩煞車自動解除 |
+| **`地圖`** | `Button 7` (`GP_BTN_BACK`) | 對應 Xbox **View 鍵**（開啟／關閉區域地圖） |
+| **`選單`** | `Button 8` (`GP_BTN_START`) | 對應 Xbox **Menu 鍵**（開啟主選單／暫停） |
 
-### 2. 中控左區（導航與車輛電系）
+### 2. 中控操作區
 
-| 螢幕按鈕 | 發送訊號（HID Keycode） | 對應《SnowRunner》動作 |
+| 螢幕控制項 | HID 輸出訊號 | 對應《SnowRunner》Xbox 預設操作 |
 | :--- | :--- | :--- |
-| **`▲` / `▼` / `◄` / `►`** | `Up` (`0x52`) / `Down` (`0x51`) / `Left` (`0x50`) / `Right` (`0x4F`) | 切換手動絞盤錨點、車庫改裝零件、地圖任務游標 |
-| **`OK`** | 鍵盤 `Enter` (`0x28`) | 確認選單項目、掛載／收放手動絞盤 |
-| **`大燈`** | 鍵盤 `L` (`0x0F`) | 切換車頭大燈（取代 `LB + A`） |
-| **`引擎`** | 鍵盤 `I` (`0x0C`) | 啟動／熄滅引擎（取代 `LB + Y`） |
-
-### 3. 中控中央（視角觸控區）
-
-| 觸控手勢 | 發送訊號 | 對應《SnowRunner》動作 |
-| :--- | :--- | :--- |
-| **單指拖曳滑動** | Mouse `ΔX / ΔY` (Report ID `0x03`) | 平滑旋轉車外跟隨鏡頭或拖曳大地圖 |
-| **雙擊觸控區** | 鍵盤 `C` (`0x06`) | 切換第一人稱駕駛艙／第三人稱車外視角 |
-
-### 4. 中控右區（越野核心與一鍵排檔）
-
-| 螢幕按鈕 | 發送訊號（HID Keycode） | 對應《SnowRunner》動作 |
-| :--- | :--- | :--- |
-| **`AWD`** | 鍵盤 `E` (`0x08`) | 切換全時四輪驅動（取代 `LB + X`） |
-| **`DIFF`** | 鍵盤 `Q` (`0x14`) | 切換差速器鎖定（取代 `LB + B`） |
-| **`快速絞盤`** | 鍵盤 `F` (`0x09`) | 自動拋出絞盤並拉動車身 |
-| **`手煞車`** | 鍵盤 `Space` (`0x2C`) | 切換駐車煞車 |
-| **`L` / `A` / `R` / `H`** | 鍵盤 `1` (`0x1E`) / `2` (`0x1F`) / `3` (`0x20`) / `4` (`0x21`) | 一鍵切換低速／自動／倒車／高速檔位 |
-| **`V 功能`** | 鍵盤 `V` (`0x19`) | 開啟手動絞盤錨點、起重機與裝卸貨選單 |
+| **`LB 離合器`** | `Button 5` (`GP_BTN_LB`) | 功能組合鍵（按住搭配 `A` 大燈、`Y` 引擎、`X` AWD、`B` 差速鎖） |
+| **`LSB`** | `Button 9` (`GP_BTN_L3`) | 左搖桿下壓（喇叭／特殊功能） |
+| **`▲` / `▼` / `◄` / `►`** | `Hat Switch` (`0` / `4` / `6` / `2`) | 十字方向鍵（切換絞盤錨點、車庫零件、地圖游標） |
+| **右搖桿觸控區拖曳** | `Rx / Ry` (`-127` ~ `127`) | 旋轉車外視角；按住 `RB` 時拖曳切換 H 型排檔（`L / A / R / H`） |
+| **右搖桿觸控區雙擊** | `Button 10` (`GP_BTN_R3` 點擊) | 切換第一人稱駕駛艙／第三人稱車外視角 |
+| **`RSB`** | `Button 10` (`GP_BTN_R3`) | 右搖桿下壓（切換視角／重置鏡頭） |
+| **`RB 手煞車`** | `Button 6` (`GP_BTN_RB`) | 按住搭配右搖桿換檔；單按可映射為手煞車 |
+| **`Y` / `X` / `B` / `A`** | `Button 4` / `3` / `2` / `1` | Xbox 標準動作鍵（`Y` 快速絞盤、`B` 手煞車／取消、`A` 確認） |
 
 ---
 
-## 專案目錄結構規劃
+## 專案目錄結構
 
 ```text
-SteeringWhellOnAndroid/
-├── docs/
-│   └── ui-preview.png                   # 橫向介面設計預覽圖
+SteeringWheelOnAndroid/
 ├── app/src/main/
-│   ├── AndroidManifest.xml              # 宣告藍牙權限 (BLUETOOTH_CONNECT / ADVERTISE) 與橫向鎖定
-│   └── java/com/example/snowrunnerwheel/
+│   ├── AndroidManifest.xml              # 宣告藍牙權限、前景服務與橫向鎖定
+│   ├── res/
+│   │   ├── mipmap-anydpi-v26/           # 自適應方向盤啟動器圖示設定
+│   │   └── drawable/ic_stat_hid.xml     # 前景服務通知列圖示
+│   └── java/com/example/steeringwheelonandroid/
 │       ├── MainActivity.kt              # 主程式入口、權限請求、防休眠與沉浸模式設定
 │       ├── bluetooth/
-│       │   ├── HidDescriptor.kt         # Gamepad + Keyboard + Mouse 三合一 Report Descriptor
-│       │   └── BluetoothHidManager.kt   # 管理 BluetoothHidDevice 註冊、連線回呼與 60Hz 封包發送
+│       │   ├── HidDescriptor.kt         # 7-Byte Pure Gamepad Report Descriptor 與封包建構器
+│       │   ├── BluetoothHidManager.kt   # 管理 BluetoothHidDevice 註冊、自動重連與 60Hz 發送迴圈
+│       │   ├── HidSessionService.kt     # 維持藍牙 HID 連線生命週期的前景服務
+│       │   └── HidDeviceProfileService.kt
 │       ├── sensor/
-│       │   └── SteeringSensorManager.kt # 讀取 GAME_ROTATION_VECTOR、中心校準、死區與非線性曲線
+│       │   └── SteeringSensorManager.kt # 讀取 GAME_ROTATION_VECTOR、中心校準與低通濾波
 │       └── ui/
 │           ├── theme/                   # 深色越野儀表板配色主題
 │           ├── components/
-│           │   ├── VerticalPedalSlider.kt # 多點觸控 0%~100% 垂直油門/煞車滑動元件（含 10% 震動）
-│           │   ├── DPadControl.kt         # 十字方向鍵與中央 OK 確認鍵模組
-│           │   ├── CameraTouchpad.kt      # 支援單指滑動轉視角與雙擊切視角的觸控板
-│           │   └── HidKeyButton.kt        # 按下發送 Keycode、放開歸零的觸控按鈕
-│           └── CockpitScreen.kt           # 專為 S24 比例優化的左中右三區橫向主操作介面
+│           │   ├── VerticalPedalSlider.kt # 0%~100% 垂直油門/煞車滑動條（含 10% 震動）
+│           │   ├── DPadControl.kt         # 十字方向鍵（Hat Switch）模組
+│           │   ├── CameraTouchpad.kt      # 虛擬右類比搖桿觸控板（支援雙擊 R3）
+│           │   └── HidKeyButton.kt        # 多點觸控安全的瞬時按鍵元件
+│           └── CockpitScreen.kt           # 專為 S24 比例優化的五區橫向駕駛艙主介面
+├── app/src/test/
+│   └── java/com/example/steeringwheelonandroid/bluetooth/
+│       └── HidDescriptorTest.kt         # Pure Gamepad 封包格式與描述符單元測試
 └── README.md
 ```
 
@@ -108,23 +110,18 @@ SteeringWhellOnAndroid/
 
 ## 快速開始與配對設定
 
-### 1. 建置與安裝 Android App
-1. 使用 Android Studio 開啟專案（建議 `minSdk = 28`、`targetSdk = 34`）。
-2. 將實機（如 Samsung Galaxy S24）透過 USB 連接電腦並編譯安裝。
-3. 首次開啟 App 時，允許**「尋找並連接附近的裝置（藍牙）」**權限。
+### 1. 建置與單元測試
+```bash
+# 執行單元測試驗證 HID 描述表與封包編碼
+.\gradlew.bat testDebugUnitTest
 
-### 2. Windows 藍牙配對步驟
-> **重要提示**：若你的電腦先前曾透過一般藍牙配對過這支手機，請先到 Windows「設定 → 藍牙與裝置」中**移除舊的手機裝置紀錄**，Windows 才會重新讀取新的三合一 HID 描述表。
+# 編譯 Debug APK
+.\gradlew.bat assembleDebug
+```
 
-1. 在手機 App 點擊頂部**「藍牙狀態膠囊」**啟動廣播（Discoverable）並確認 HID 服務已註冊。
-2. 在 Windows 電腦打開 **「設定 → 藍牙與裝置 → 新增裝置 → 藍牙」**，選擇你的手機名稱完成配對。
-3. 配對成功後，可在 Windows 搜尋並開啟 **`joy.cpl`（設定 USB 遊戲控制器）** 測試左右傾斜與踏板數值，並滑動手機中央觸控區確認滑鼠游標可正常移動。
+### 2. Windows 藍牙配對與 Steam 設定
+> **重要提示**：若電腦先前曾配對過舊版三合一 HID 描述表，請先到 Windows **「設定 → 藍牙與裝置」** 中**移除 `SnowRunner BT-Wheel` 舊裝置紀錄**，重新配對才會讀取新的純手把描述表。
 
-### 3. 《SnowRunner》遊戲內最佳化設定
-1. **改綁一鍵排檔與視角熱鍵**：
-   * 進入遊戲 **「設定 → 控制 → 鍵盤按鍵綁定」**。
-   * 將 **低速檔（Low）**、**自動檔（Auto）**、**倒車檔（Reverse）**、**高速檔（High）** 分別綁定為數字鍵 **`1`、`2`、`3`、`4`**。
-   * 確認 **切換第一/第三人稱視角** 綁定為 **`C`** 鍵（若預設為 `1`，請改綁為 `C` 以免與低速檔衝突）。
-2. **微調轉向靈敏度與死區**：
-   * 進入 **「設定 → 控制 → 方向盤 / 手把靈敏度」**。
-   * 建議將 **轉向靈敏度（Steering Sensitivity）** 設為 `0.6 ~ 0.8`，**內死區（Inner Deadzone）** 設為 `0.02 ~ 0.05`。
+1. 在手機 App 點擊頂部**「藍牙狀態膠囊」**啟動廣播（Discoverable）。
+2. 在 Windows 開啟 **「設定 → 藍牙與裝置 → 新增裝置 → 藍牙」**，選擇 **`SnowRunner BT-Wheel`** 完成配對。
+3. 開啟 **Steam → 設定 → 控制器**，勾選 **「啟用一般遊戲手把的 Steam 輸入」**，確認控制器測試頁面中左搖桿（體感）、右搖桿（觸控板）、`LT/RT`（煞車／油門）與按鍵皆正常響應後即可啟動《SnowRunner》。

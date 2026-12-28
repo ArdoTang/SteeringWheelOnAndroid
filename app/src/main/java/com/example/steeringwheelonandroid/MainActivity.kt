@@ -10,11 +10,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.example.steeringwheelonandroid.bluetooth.BluetoothHidManager
 import com.example.steeringwheelonandroid.bluetooth.HidDescriptor
+import com.example.steeringwheelonandroid.bluetooth.HidSessionService
 import com.example.steeringwheelonandroid.bluetooth.HidStatus
 import com.example.steeringwheelonandroid.sensor.SteeringSensorManager
 import com.example.steeringwheelonandroid.ui.CockpitScreen
@@ -30,12 +32,20 @@ class MainActivity : ComponentActivity() {
     ) {
         // Whether granted or denied, re-evaluate: denied keeps the app usable with a status hint.
         hidManager.refresh()
+        if (hidManager.hasPermissions()) {
+            startHidSessionService()
+            hidManager.reconnectLastHostIfNeeded()
+        }
     }
 
     private val bluetoothActionResult = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {
         hidManager.refresh()
+        if (hidManager.hasPermissions()) {
+            startHidSessionService()
+            hidManager.reconnectLastHostIfNeeded()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,13 +54,15 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enterImmersiveMode()
 
-        hidManager = BluetoothHidManager(applicationContext)
+        hidManager = BluetoothHidManager.getInstance(applicationContext)
         steeringSensor = SteeringSensorManager(applicationContext)
         hidManager.start()
         steeringSensor.start()
 
         if (!hidManager.hasPermissions()) {
             permissionLauncher.launch(BluetoothHidManager.REQUIRED_PERMISSIONS)
+        } else {
+            startHidSessionService()
         }
 
         setContent {
@@ -70,10 +82,11 @@ class MainActivity : ComponentActivity() {
                     onCalibrate = { steeringSensor.calibrate() },
                     onBrakeChange = { percent -> hidManager.setBrake(percent) },
                     onThrottleChange = { percent -> hidManager.setThrottle(percent) },
-                    onMouseMove = { dx, dy -> hidManager.moveMouse(dx, dy) },
-                    onKeyDown = { keycode -> hidManager.keyDown(keycode) },
-                    onKeyUp = { keycode -> hidManager.keyUp(keycode) },
-                    onDoubleTapView = { hidManager.tapKey(HidDescriptor.KEY_C) },
+                    onRightStickMove = { rx, ry -> hidManager.setRightStick(rx, ry) },
+                    onGamepadButtonDown = { mask -> hidManager.gamepadButtonDown(mask) },
+                    onGamepadButtonUp = { mask -> hidManager.gamepadButtonUp(mask) },
+                    onGamepadHatChange = { hat -> hidManager.setGamepadHat(hat) },
+                    onDoubleTapView = { hidManager.tapGamepadButton(HidDescriptor.GP_BTN_R3) },
                 )
             }
         }
@@ -86,12 +99,15 @@ class MainActivity : ComponentActivity() {
                 permissionLauncher.launch(BluetoothHidManager.REQUIRED_PERMISSIONS)
             }
             state.status == HidStatus.NO_HARDWARE -> {
+                startHidSessionService()
                 hidManager.refresh()
             }
             !state.bluetoothEnabled || state.status == HidStatus.BLUETOOTH_OFF -> {
+                startHidSessionService()
                 launchSafely(hidManager.enableBluetoothIntent())
             }
             state.status == HidStatus.UNAVAILABLE -> {
+                startHidSessionService()
                 hidManager.retry()
             }
             else -> {
@@ -99,9 +115,22 @@ class MainActivity : ComponentActivity() {
                 if (!hidManager.hasPermissions()) {
                     permissionLauncher.launch(BluetoothHidManager.REQUIRED_PERMISSIONS)
                 } else {
+                    startHidSessionService()
+                    // Retry the remembered host (bounded) while keeping the discoverable flow reachable.
+                    hidManager.reconnectLastHostIfNeeded()
                     launchSafely(hidManager.discoverableIntent())
                 }
             }
+        }
+    }
+
+    private fun startHidSessionService() {
+        if (!::hidManager.isInitialized || !hidManager.hasPermissions()) return
+        try {
+            ContextCompat.startForegroundService(this, Intent(this, HidSessionService::class.java))
+        } catch (_: Exception) {
+            // Foreground service start may be rejected by background restrictions; HID still runs
+            // while the activity is alive and will be promoted on the next start attempt.
         }
     }
 
@@ -126,6 +155,10 @@ class MainActivity : ComponentActivity() {
         enterImmersiveMode()
         if (::hidManager.isInitialized) {
             hidManager.refresh()
+            if (hidManager.hasPermissions()) {
+                startHidSessionService()
+                hidManager.reconnectLastHostIfNeeded()
+            }
         }
         if (::steeringSensor.isInitialized) {
             steeringSensor.start()
@@ -146,7 +179,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (::hidManager.isInitialized) hidManager.stop()
+        // The HID session is owned by HidSessionService so it survives activity destruction;
+        // the manager is a process-wide singleton shared with the service.
         if (::steeringSensor.isInitialized) steeringSensor.stop()
         super.onDestroy()
     }

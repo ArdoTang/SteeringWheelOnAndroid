@@ -34,22 +34,20 @@ import com.example.steeringwheelonandroid.ui.theme.TextMuted
 import com.example.steeringwheelonandroid.ui.theme.TextSecondary
 
 /**
- * Independent camera touchpad.
- *  - Single-finger drag: emits relative pixel deltas via [onMouseMove] (HID mouse report 0x03).
- *  - Double-tap: emits [onDoubleTap] (C key, report 0x02).
- *
- * The whole surface consumes every pointer event, so dragging never leaks taps to neighbouring
- * controls. Additional fingers are ignored while the first finger is driving the camera.
+ * Virtual Right Analog Stick (Rx / Ry) touchpad.
+ *  - Dragging from touch-down point deflects the right stick (-1..1) and springs back to (0, 0) on release.
+ *  - Double-tapping emits [onDoubleTap] (R3 click to toggle cockpit / chase camera).
  */
 @Composable
 fun CameraTouchpad(
-    onMouseMove: (Float, Float) -> Unit,
+    onRightStickMove: (Float, Float) -> Unit,
     onDoubleTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val currentOnMouseMove by rememberUpdatedState(onMouseMove)
+    val currentOnStickMove by rememberUpdatedState(onRightStickMove)
     val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
     var active by remember { mutableStateOf(false) }
+    var anchorPosition by remember { mutableStateOf<Offset?>(null) }
     var pointerPosition by remember { mutableStateOf<Offset?>(null) }
 
     val shape = RoundedCornerShape(16.dp)
@@ -67,6 +65,8 @@ fun CameraTouchpad(
                 val doubleTapTimeout = viewConfiguration.doubleTapTimeoutMillis.toLong()
                 val doubleTapSlop = viewConfiguration.touchSlop * 2.5f
                 val tapDurationLimit = viewConfiguration.longPressTimeoutMillis.coerceAtMost(260L)
+                // Full stick deflection reached at 65 dp drag radius (responsive for camera & gear shifting)
+                val maxRadiusPx = 65.dp.toPx().coerceAtLeast(1f)
                 var lastTapUpTime = 0L
                 var lastTapUpPosition = Offset.Zero
 
@@ -75,26 +75,27 @@ fun CameraTouchpad(
                     down.consume()
                     val pointerId = down.id
                     val downTime = down.uptimeMillis
-                    var lastPosition = down.position
+                    val origin = down.position
                     var travel = 0f
+                    var lastPos = origin
 
                     active = true
-                    pointerPosition = down.position
+                    anchorPosition = origin
+                    pointerPosition = origin
                     try {
                         while (true) {
                             val event = awaitPointerEvent()
                             event.changes.forEach { it.consume() }
                             val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                             if (!change.pressed) {
-                                // Finger lifted: classify as tap (for double-tap) or drag end.
                                 val upTime = change.uptimeMillis
                                 val upPos = change.position
                                 val isTap = travel < viewConfiguration.touchSlop &&
-                                    (upTime - downTime) <= tapDurationLimit
+                                        (upTime - downTime) <= tapDurationLimit
                                 if (isTap) {
                                     val isDoubleTap = lastTapUpTime != 0L &&
-                                        (upTime - lastTapUpTime) in 0..doubleTapTimeout &&
-                                        (upPos - lastTapUpPosition).getDistance() <= doubleTapSlop
+                                            (upTime - lastTapUpTime) in 0..doubleTapTimeout &&
+                                            (upPos - lastTapUpPosition).getDistance() <= doubleTapSlop
                                     if (isDoubleTap) {
                                         currentOnDoubleTap()
                                         lastTapUpTime = 0L
@@ -107,22 +108,25 @@ fun CameraTouchpad(
                                 }
                                 break
                             }
-                            val delta = change.position - lastPosition
-                            lastPosition = change.position
-                            travel += delta.getDistance()
+                            travel += (change.position - lastPos).getDistance()
+                            lastPos = change.position
                             pointerPosition = change.position
-                            if (delta.x != 0f || delta.y != 0f) {
-                                currentOnMouseMove(delta.x, delta.y)
-                            }
+
+                            val offset = change.position - origin
+                            val normX = (offset.x / maxRadiusPx).coerceIn(-1f, 1f)
+                            val normY = (offset.y / maxRadiusPx).coerceIn(-1f, 1f)
+                            currentOnStickMove(normX, normY)
                         }
                     } finally {
                         active = false
+                        anchorPosition = null
                         pointerPosition = null
+                        // Spring right stick back to center on release
+                        currentOnStickMove(0f, 0f)
                     }
                 }
             },
     ) {
-        // Grid + directional hints + touch glow are drawn on a single Canvas.
         Canvas(modifier = Modifier.fillMaxSize()) {
             val gridColor = Color(0xFF233142)
             val gridStep = 28.dp.toPx()
@@ -162,15 +166,18 @@ fun CameraTouchpad(
                     )
                 }
             }
-            arrow(Offset(cx, cy - arrowStart), Offset(cx, cy - arrowEnd)) // up
-            arrow(Offset(cx, cy + arrowStart), Offset(cx, cy + arrowEnd)) // down
-            arrow(Offset(cx - arrowStart, cy), Offset(cx - arrowEnd, cy)) // left
-            arrow(Offset(cx + arrowStart, cy), Offset(cx + arrowEnd, cy)) // right
+            arrow(Offset(cx, cy - arrowStart), Offset(cx, cy - arrowEnd))
+            arrow(Offset(cx, cy + arrowStart), Offset(cx, cy + arrowEnd))
+            arrow(Offset(cx - arrowStart, cy), Offset(cx - arrowEnd, cy))
+            arrow(Offset(cx + arrowStart, cy), Offset(cx + arrowEnd, cy))
 
+            anchorPosition?.let { anchor ->
+                drawCircle(color = AccentAmber.copy(alpha = 0.25f), radius = 32.dp.toPx(), center = anchor)
+            }
             pointerPosition?.let { pos ->
                 drawCircle(color = AccentAmber.copy(alpha = 0.18f), radius = 26.dp.toPx(), center = pos)
-                drawCircle(color = AccentAmber.copy(alpha = 0.75f), radius = 8.dp.toPx(), center = pos)
-                drawCircle(color = CockpitPanel, radius = 3.5.dp.toPx(), center = pos)
+                drawCircle(color = AccentAmber.copy(alpha = 0.85f), radius = 9.dp.toPx(), center = pos)
+                drawCircle(color = CockpitPanel, radius = 4.dp.toPx(), center = pos)
             }
         }
 
@@ -181,13 +188,13 @@ fun CameraTouchpad(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                text = "視角觸控區",
+                text = "右搖桿觸控區",
                 color = TextSecondary,
                 style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center,
             )
             Text(
-                text = "單指滑動轉視角\n雙擊切換車內／車外",
+                text = "拖曳轉視角／RB+推拉換檔\n雙擊 R3 切換視角",
                 color = TextMuted,
                 style = MaterialTheme.typography.bodySmall,
                 textAlign = TextAlign.Center,
@@ -195,8 +202,8 @@ fun CameraTouchpad(
         }
 
         Text(
-            text = "C",
-            color = AccentAmber.copy(alpha = 0.7f),
+            text = "RS / R3",
+            color = AccentAmber.copy(alpha = 0.75f),
             style = MaterialTheme.typography.labelMedium,
             modifier = Modifier
                 .align(Alignment.TopEnd)

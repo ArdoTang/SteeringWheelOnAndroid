@@ -1,3 +1,17 @@
 <resources>
     <string name="app_name">SteeringWheelOnAndroid</string>
+
+    <!-- HID session foreground service notification -->
+    <string name="hid_session_channel_name">HID 工作階段</string>
+    <string name="hid_session_channel_description">保持藍牙 HID 連線</string>
+    <string name="hid_session_notification_title">方向盤 HID</string>
+    <string name="hid_session_status_connected">已連線：%1$s</string>
+    <string name="hid_session_status_connecting">正在連線：%1$s</string>
+    <string name="hid_session_status_ready">藍牙就緒 · 點擊配對</string>
+    <string name="hid_session_status_starting">正在啟動 HID…</string>
+    <string name="hid_session_status_no_permission">未取得藍牙權限</string>
+    <string name="hid_session_status_no_hardware">找不到藍牙</string>
+    <string name="hid_session_status_bluetooth_off">藍牙未開啟</string>
+    <string name="hid_session_status_unavailable">HID 無法使用 · 點擊重試</string>
+    <string name="hid_session_unknown_host">HID 主機</string>
 </resources>
